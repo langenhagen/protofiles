@@ -13,13 +13,11 @@
 
 select sqlite_version();
 
-
 \pset pager off  -- postgres disable pager, i.e. print all to stdout
 
 \s  -- postgres show command history
 
 SHOW wal_level  -- postgres, show setting
-
 
 .headers on   -- sqlite, show headers
 .mode column  -- sqlite, delimit columns by tabstops instead of pipes `|` ; might cut off long cell values
@@ -28,12 +26,9 @@ SHOW wal_level  -- postgres, show setting
 ----------------------------------------------------------------------------------------------------
 -- administrative stuff - groups and users
 
-
 export PGPASSWORD=pass  # in bash; a way to set the PostgreSQL password via env variable
 
 pg_dump --host='myhost' --port=5432 --username=postgres --dbname=mydb --table='mytable' --schema-only   > myschema.txt  # in bash, dump the schema of a table
-
-
 
 CREATE GROUP my_group
 SELECT groname FROM pg_group;  -- show groups
@@ -42,7 +37,6 @@ DROP GROUP my_group
 
 CREATE USER my_user WITH PASSWORD 'test123' IN GROUP my_group
 \du  -- in postgres, list users
-
 
 REVOKE CONNECT ON DATABASE postgres FROM PUBLIC  -- disable group PUBLIC users access to database `postres`
 
@@ -162,6 +156,22 @@ SELECT COUNT(DISTINCT weekday) FROM birthdays   -- likely yields 7
 
 
 ----------------------------------------------------------------------------------------------------
+-- group rows
+
+SELECT mycol, COUNT(*) AS n FROM mytable GROUP BY mycol  -- one result row per distinct mycol
+SELECT mycol, COUNT(*) AS n FROM mytable GROUP BY mycol ORDER BY n DESC
+
+
+----------------------------------------------------------------------------------------------------
+-- join tables
+
+SELECT mt.mycol1, ot.othercol
+FROM mytable mt
+JOIN othertable ot ON ot.mytable_id = mt.id  -- keep only rows that have a match in both tables
+WHERE ot.othercol IS NOT NULL                -- IS NOT NULL checks for missing values; != can't
+
+
+----------------------------------------------------------------------------------------------------
 -- get all distinct values in a column
 
 SELECT DISTINCT mt.mycol FROM mytable mt WHERE mt.myothercol = "miau"
@@ -274,3 +284,90 @@ delete from table1 where id in (select id from mytemptable);
 delete from table3 where iteration_id in (select id from myothertemptable);
 delete from table2 where skill_id in (select id from mytemptable);
 COMMIT;
+
+
+----------------------------------------------------------------------------------------------------
+-- athena / trino - cte (common table expression) (WITH)
+-- athena = aws (amazon web services) sql query service on files in s3 (simple storage service)
+-- trino = the open source sql engine athena is built on
+
+-- a cte names an intermediate result; reads top to bottom like a pipeline
+WITH volume AS (
+    SELECT account, count(*) AS requests
+    FROM mydb.logs
+    GROUP BY account
+)
+SELECT v.account, v.requests
+FROM volume v
+WHERE v.account NOT LIKE 'svc-%'                       -- exclude by prefix
+  AND v.account NOT LIKE '%-e2e'                       -- exclude by suffix
+  AND v.account NOT IN ('internal-a', 'internal-b')    -- exclude by name
+  AND v.requests > 100000                              -- arbitrary threshold
+ORDER BY v.requests DESC;
+
+
+----------------------------------------------------------------------------------------------------
+-- athena / trino - create table as select (CTAS) with iceberg
+
+-- iceberg means atomic, row-editable tables.
+-- without table_type = 'ICEBERG', athena makes a plain hive-style table:
+-- the s3 folder is the table, with no file list and no row-level edits
+CREATE TABLE mydb.mytable
+WITH (                                 -- table properties; not a cte, despite the keyword WITH
+    table_type = 'ICEBERG',
+    format = 'PARQUET',                -- parquet = columnar file format
+    location = 's3://my-bucket/mytable/',  -- must be an empty s3 prefix
+    is_external = false
+) AS  -- the table is filled with the select that follows
+SELECT mycol1, mycol2 FROM mydb.othertable;
+
+
+----------------------------------------------------------------------------------------------------
+-- athena / trino - filtering on a date partition
+
+-- a partition is a slice of the table stored in its own s3 folder, here one per day
+-- always filter on the partition column (dt) with an exact value or a range,
+-- otherwise athena scans (and bills) the whole table
+-- dt (date) is a string partition column, so filter it with strings to prune partitions
+select * from mydb.logs where logs.dt = '2026-01-31'
+AND logs.query like '%some-token%'
+
+-- relative: seven complete days ending yesterday; today's partition is incomplete
+-- date_format(<date>, '%Y-%m-%d') turns a date into a string like '2026-01-31'
+SELECT account, count(*) AS requests
+FROM mydb.logs
+WHERE dt >= date_format(current_date - interval '7' day, '%Y-%m-%d')
+  AND dt <  date_format(current_date, '%Y-%m-%d')
+GROUP BY account;
+
+
+----------------------------------------------------------------------------------------------------
+-- athena / trino - inspect tables and views
+
+SHOW CREATE TABLE mydb.mytable;  -- the ddl (data definition language), incl. location and format
+
+-- the sql behind a view
+SELECT view_definition
+FROM information_schema.views
+WHERE table_schema = 'mydb'
+  AND table_name = 'myview';
+
+
+----------------------------------------------------------------------------------------------------
+-- athena - join across catalogs (federated query)
+
+-- <catalog>.<schema>.<table>; quote catalog names with special characters or capitals
+-- the default catalog is "AwsDataCatalog"; a federated source (e.g. snowflake) has its own
+SELECT v.account, v.requests, s.account_level
+FROM (
+    SELECT account, count(*) AS requests
+    FROM "AwsDataCatalog".mydb.logs
+    WHERE dt = '2026-01-31'
+    GROUP BY account
+) v
+JOIN "Snowflake".myschema.accounts s
+  ON s.account_id = v.account
+WHERE s.account_level IS NOT NULL
+  AND s.account_level <> ''                            -- empty string is not NULL
+  AND s.account_level NOT IN ('demo', 'staff')
+ORDER BY v.requests DESC
