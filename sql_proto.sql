@@ -69,7 +69,7 @@ show tables
 \dt            -- show tables in postgres
 .tables        -- show tables in sqlite
 
-describe mytable  -- show meta information about the table
+DESCRIBE mytable  -- show meta information about the table, columns and such
 \d mytable        -- in postgres, describe the table
 desc mytable  -- short form of describe mytable
 .schema mytable -- sqlite similar to describe; shows how the table was created; don't add a semicolon to this command
@@ -339,6 +339,18 @@ FROM mydb.logs
 WHERE dt >= date_format(current_date - interval '7' day, '%Y-%m-%d')
   AND dt <  date_format(current_date, '%Y-%m-%d')
 GROUP BY account;
+
+
+----------------------------------------------------------------------------------------------------
+-- athena / trino - show partitions
+
+SHOW PARTITIONS mydb.logs;  -- one row per partition, e.g. dt=2026-01-31; hive-style tables only
+
+-- newest partitions first; handy to check whether today's data has landed yet
+SHOW PARTITIONS mydb.logs ORDER BY dt DESC LIMIT 5;
+
+-- iceberg tables have no SHOW PARTITIONS; query the hidden metadata table instead (note the quotes)
+SELECT * FROM "mytable$partitions";
 
 
 ----------------------------------------------------------------------------------------------------
